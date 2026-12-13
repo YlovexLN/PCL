@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Text;
 using dnlib.DotNet;
 using dnlib.DotNet.Emit;
 
@@ -60,6 +61,7 @@ internal static class Program
             bool patchedType = PatchSettingDefault(module, "UiCustomType", 3);
             bool patchedPreset = PatchSettingDefault(module, "UiCustomPreset", 1);
             bool patchedXaml = PatchPresetXaml(module, "回声洞", DeclarationXaml);
+            bool patchedLabel = PatchPresetLabel(module, "回声洞", "防骗卡");
 
             if (!patchedKey)
             {
@@ -74,6 +76,11 @@ internal static class Program
             if (!patchedXaml)
             {
                 Console.Error.WriteLine("FAIL: preset XAML string not found");
+                return 3;
+            }
+            if (!patchedLabel)
+            {
+                Console.Error.WriteLine("FAIL: preset label not found");
                 return 3;
             }
 
@@ -122,6 +129,22 @@ internal static class Program
                 return 6;
             }
             Console.WriteLine("verify settings defaults: ok");
+
+            bool labelOk = false;
+            var banner = check.Resources.OfType<EmbeddedResource>()
+                .FirstOrDefault(r => r.Name.ToString() == "Plain Craft Launcher 2.g.resources");
+            if (banner != null)
+            {
+                var data = banner.CreateReader().ToArray();
+                labelOk = ContainsBytes(data, Encoding.UTF8.GetBytes("防骗卡")) &&
+                          !ContainsBytes(data, Encoding.UTF8.GetBytes("回声洞"));
+            }
+            Console.WriteLine("verify preset label: " + labelOk);
+            if (!labelOk)
+            {
+                Console.Error.WriteLine("FAIL: preset label not patched");
+                return 7;
+            }
         }
 
         Console.WriteLine("OK");
@@ -192,6 +215,51 @@ internal static class Program
             }
         }
         return done;
+    }
+
+    private static bool PatchPresetLabel(ModuleDef module, string oldLabel, string newLabel)
+    {
+        var res = module.Resources.OfType<EmbeddedResource>()
+            .FirstOrDefault(r => r.Name.ToString() == "Plain Craft Launcher 2.g.resources");
+        if (res == null) return false;
+
+        var data = res.CreateReader().ToArray();
+        var oldBytes = Encoding.UTF8.GetBytes(oldLabel);
+        var newBytes = Encoding.UTF8.GetBytes(newLabel);
+        if (oldBytes.Length != newBytes.Length) return false;
+
+        int index = -1;
+        for (int i = 1; i <= data.Length - oldBytes.Length; i++)
+        {
+            if (data[i - 1] != oldBytes.Length) continue;
+            bool match = true;
+            for (int j = 0; j < oldBytes.Length; j++)
+            {
+                if (data[i + j] != oldBytes[j]) { match = false; break; }
+            }
+            if (match) { index = i; break; }
+        }
+        if (index < 0) return false;
+
+        Array.Copy(newBytes, 0, data, index, newBytes.Length);
+        module.Resources.Remove(res);
+        module.Resources.Add(new EmbeddedResource(res.Name, data, res.Attributes));
+        Console.WriteLine("patched: preset label " + oldLabel + " -> " + newLabel);
+        return true;
+    }
+
+    private static bool ContainsBytes(byte[] data, byte[] pattern)
+    {
+        for (int i = 0; i <= data.Length - pattern.Length; i++)
+        {
+            bool match = true;
+            for (int j = 0; j < pattern.Length; j++)
+            {
+                if (data[i + j] != pattern[j]) { match = false; break; }
+            }
+            if (match) return true;
+        }
+        return false;
     }
 
     private static CilBody BuildBody(params OpCode[] opCodes)
