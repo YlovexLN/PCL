@@ -1,0 +1,120 @@
+name: Build PCL (download unlocked)
+
+# 这个分支只放工作流，不存源码。
+# 构建时检出 main 的最新源码，把 HasDeveloperKey 改成 True（解除 MC 下载与整合包导入门禁），
+# 编译后以 artifact 形式交付，不发布 Release。
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ci]
+    paths:
+      - '.github/workflows/build.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout source from main
+        uses: actions/checkout@v6
+        with:
+          ref: main
+          fetch-depth: 1
+          submodules: true
+
+      - name: Read source revision
+        id: rev
+        shell: pwsh
+        run: |
+          $short = git rev-parse --short HEAD
+          $subject = git log -1 --format=%s
+          "short=$short" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "subject=$subject" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "源码版本：$short $subject"
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v3
+        with:
+          msbuild-architecture: x64
+
+      - name: Unlock Minecraft download and modpack import
+        shell: pwsh
+        run: |
+          $path = 'Plain Craft Launcher 2\Modules\ModSecret.vb'
+          if (-not (Test-Path -LiteralPath $path)) { throw "找不到 $path" }
+
+          $off = 'Public Const HasDeveloperKey As Boolean = False'
+          $on  = 'Public Const HasDeveloperKey As Boolean = True'
+          $text = Get-Content -LiteralPath $path -Raw
+
+          if ($text.Contains($on)) {
+            Write-Host 'HasDeveloperKey 已是 True，无需修改'
+          } elseif ($text.Contains($off)) {
+            Set-Content -LiteralPath $path -Value $text.Replace($off, $on) -Encoding utf8NoBOM -NoNewline
+            Write-Host '已把 HasDeveloperKey 改为 True'
+          } else {
+            throw 'ModSecret.vb 中找不到 HasDeveloperKey 定义行，上游可能改过结构'
+          }
+
+          $check = Select-String -LiteralPath $path -SimpleMatch -Pattern $on
+          if (-not $check) { throw '校验失败：HasDeveloperKey 未变为 True' }
+          Write-Host ('校验通过：' + $check.Line.Trim())
+
+      - name: Inject build metadata
+        shell: pwsh
+        env:
+          CLIENT_ID: ${{ secrets.CLIENT_ID }}
+          CURSEFORGE_API_KEY: ${{ secrets.CURSEFORGE_API_KEY }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          $secretPath = 'Plain Craft Launcher 2\Modules\ModSecret.vb'
+          $c = Get-Content -LiteralPath $secretPath -Raw
+          $clientNeedle = 'Public OAuthClientId As String = If(Environment.GetEnvironmentVariable("PCL_MS_CLIENT_ID"), "")'
+          $cfNeedle = 'Public CurseForgeAPIKey As String = If(Environment.GetEnvironmentVariable("PCL_CURSEFORGE_API_KEY"), "")'
+          if ($env:CLIENT_ID) {
+            $c = $c.Replace($clientNeedle, 'Public OAuthClientId As String = If(Environment.GetEnvironmentVariable("PCL_MS_CLIENT_ID"), "' + $env:CLIENT_ID + '")')
+            Write-Host '已注入 CLIENT_ID'
+          }
+          if ($env:CURSEFORGE_API_KEY) {
+            $c = $c.Replace($cfNeedle, 'Public CurseForgeAPIKey As String = If(Environment.GetEnvironmentVariable("PCL_CURSEFORGE_API_KEY"), "' + $env:CURSEFORGE_API_KEY + '")')
+            Write-Host '已注入 CURSEFORGE_API_KEY'
+          }
+          Set-Content -LiteralPath $secretPath -Value $c -Encoding utf8NoBOM -NoNewline
+
+          $basePath = 'Plain Craft Launcher 2\Modules\Base\ModBase.vb'
+          $b = Get-Content -LiteralPath $basePath -Raw
+          $b = $b.Replace('Public Const CommitHash As String = ""', 'Public Const CommitHash As String = "' + $env:COMMIT_SHA + '"')
+          Set-Content -LiteralPath $basePath -Value $b -Encoding utf8NoBOM -NoNewline
+
+      - name: Restore NuGet packages
+        run: dotnet restore PCLCS\PCLCS.csproj
+
+      - name: Build
+        run: msbuild "Plain Craft Launcher 2\Plain Craft Launcher 2.vbproj" -p:Configuration=Release -v:m
+
+      - name: Collect artifact
+        shell: pwsh
+        run: |
+          $candidates = @(
+            'Plain Craft Launcher 2\bin\Release\Plain Craft Launcher 2.exe',
+            'Plain Craft Launcher 2\bin\Plain Craft Launcher 2.exe',
+            'Plain Craft Launcher 2\obj\Release\Plain Craft Launcher 2.exe'
+          )
+          $exe = $candidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+          if (-not $exe) {
+            Get-ChildItem -Recurse -Filter 'Plain Craft Launcher 2.exe' | Select-Object -ExpandProperty FullName
+            throw '构建完成但找不到 exe'
+          }
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          Copy-Item -LiteralPath $exe -Destination 'out\Plain Craft Launcher 2.exe' -Force
+          Write-Host "产物来源：$exe"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: PCL-${{ steps.rev.outputs.short }}-download-unlocked
+          path: out/Plain Craft Launcher 2.exe
+          if-no-files-found: error
