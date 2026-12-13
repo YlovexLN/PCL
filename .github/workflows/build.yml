@@ -1,8 +1,10 @@
-name: Build PCL (download unlocked)
+name: Build PCL (official + IL patch)
 
-# 这个分支只放工作流，不存源码。
-# 构建时检出 main 的最新源码，把 HasDeveloperKey 改成 True（解除 MC 下载与整合包导入门禁），
-# 编译后以 artifact 形式交付，不发布 Release。
+# 这个分支只放工作流和补丁器，不存源码。
+# 构建时取 main 上的官方 exe（最新正式版.zip），用 dnlib 按方法名改写 IL：
+#   ModSecret.get_HasDeveloperKey -> ldc.i4.1; ret   （解除下载/整合包门禁）
+#   ModMain.Telemetry             -> ret            （关闭匿名上报）
+# 产物以 artifact 交付，不发布 Release。
 
 on:
   workflow_dispatch:
@@ -10,6 +12,7 @@ on:
     branches: [ci]
     paths:
       - '.github/workflows/build.yml'
+      - 'tools/PatchPcl/**'
 
 permissions:
   contents: read
@@ -18,103 +21,56 @@ jobs:
   build:
     runs-on: windows-latest
     steps:
-      - name: Checkout source from main
+      - name: Checkout official release from main
         uses: actions/checkout@v6
         with:
           ref: main
           fetch-depth: 1
-          submodules: true
 
-      - name: Read source revision
-        id: rev
-        shell: pwsh
-        run: |
-          $short = git rev-parse --short HEAD
-          $subject = git log -1 --format=%s
-          "short=$short" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          "subject=$subject" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          Write-Host "源码版本：$short $subject"
-
-      - name: Setup MSBuild
-        uses: microsoft/setup-msbuild@v3
+      - name: Checkout patcher from ci
+        uses: actions/checkout@v6
         with:
-          msbuild-architecture: x64
+          ref: ci
+          path: .ci
 
-      - name: Unlock Minecraft download and modpack import
+      - name: Extract official exe
+        id: official
         shell: pwsh
         run: |
-          $path = 'Plain Craft Launcher 2\Modules\ModSecret.vb'
-          if (-not (Test-Path -LiteralPath $path)) { throw "找不到 $path" }
+          $zip = '最新正式版.zip'
+          if (-not (Test-Path -LiteralPath $zip)) { throw "找不到 $zip，上游可能改了发布方式" }
+          $dest = Join-Path $env:RUNNER_TEMP 'official'
+          New-Item -ItemType Directory -Force -Path $dest | Out-Null
+          Expand-Archive -LiteralPath $zip -DestinationPath $dest -Force
+          $exe = Get-ChildItem -LiteralPath $dest -Filter *.exe | Select-Object -First 1
+          if (-not $exe) { throw '压缩包里没有 exe' }
+          $version = (Get-Item -LiteralPath $exe.FullName).VersionInfo.FileVersion
+          Write-Host ("官方 exe: " + $exe.Name + " / " + $exe.Length + " bytes / 版本 " + $version)
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "source=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
-          $off = 'Public Const HasDeveloperKey As Boolean = False'
-          $on  = 'Public Const HasDeveloperKey As Boolean = True'
-          $text = Get-Content -LiteralPath $path -Raw
-
-          if ($text.Contains($on)) {
-            Write-Host 'HasDeveloperKey 已是 True，无需修改'
-          } elseif ($text.Contains($off)) {
-            Set-Content -LiteralPath $path -Value $text.Replace($off, $on) -Encoding utf8NoBOM -NoNewline
-            Write-Host '已把 HasDeveloperKey 改为 True'
-          } else {
-            throw 'ModSecret.vb 中找不到 HasDeveloperKey 定义行，上游可能改过结构'
-          }
-
-          $check = Select-String -LiteralPath $path -SimpleMatch -Pattern $on
-          if (-not $check) { throw '校验失败：HasDeveloperKey 未变为 True' }
-          Write-Host ('校验通过：' + $check.Line.Trim())
-
-      - name: Inject build metadata
-        shell: pwsh
-        env:
-          CLIENT_ID: ${{ secrets.CLIENT_ID }}
-          CURSEFORGE_API_KEY: ${{ secrets.CURSEFORGE_API_KEY }}
-          COMMIT_SHA: ${{ github.sha }}
-        run: |
-          $secretPath = 'Plain Craft Launcher 2\Modules\ModSecret.vb'
-          $c = Get-Content -LiteralPath $secretPath -Raw
-          $clientNeedle = 'Public OAuthClientId As String = If(Environment.GetEnvironmentVariable("PCL_MS_CLIENT_ID"), "")'
-          $cfNeedle = 'Public CurseForgeAPIKey As String = If(Environment.GetEnvironmentVariable("PCL_CURSEFORGE_API_KEY"), "")'
-          if ($env:CLIENT_ID) {
-            $c = $c.Replace($clientNeedle, 'Public OAuthClientId As String = If(Environment.GetEnvironmentVariable("PCL_MS_CLIENT_ID"), "' + $env:CLIENT_ID + '")')
-            Write-Host '已注入 CLIENT_ID'
-          }
-          if ($env:CURSEFORGE_API_KEY) {
-            $c = $c.Replace($cfNeedle, 'Public CurseForgeAPIKey As String = If(Environment.GetEnvironmentVariable("PCL_CURSEFORGE_API_KEY"), "' + $env:CURSEFORGE_API_KEY + '")')
-            Write-Host '已注入 CURSEFORGE_API_KEY'
-          }
-          Set-Content -LiteralPath $secretPath -Value $c -Encoding utf8NoBOM -NoNewline
-
-          $basePath = 'Plain Craft Launcher 2\Modules\Base\ModBase.vb'
-          $b = Get-Content -LiteralPath $basePath -Raw
-          $b = $b.Replace('Public Const CommitHash As String = ""', 'Public Const CommitHash As String = "' + $env:COMMIT_SHA + '"')
-          Set-Content -LiteralPath $basePath -Value $b -Encoding utf8NoBOM -NoNewline
-
-      - name: Restore NuGet packages
-        run: dotnet restore PCLCS\PCLCS.csproj
-
-      - name: Build
-        run: msbuild "Plain Craft Launcher 2\Plain Craft Launcher 2.vbproj" -p:Configuration=Release -v:m
-
-      - name: Collect artifact
+      - name: Apply IL patch
         shell: pwsh
         run: |
-          $candidates = @(
-            'Plain Craft Launcher 2\bin\Release\Plain Craft Launcher 2.exe',
-            'Plain Craft Launcher 2\bin\Plain Craft Launcher 2.exe',
-            'Plain Craft Launcher 2\obj\Release\Plain Craft Launcher 2.exe'
-          )
-          $exe = $candidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-          if (-not $exe) {
-            Get-ChildItem -Recurse -Filter 'Plain Craft Launcher 2.exe' | Select-Object -ExpandProperty FullName
-            throw '构建完成但找不到 exe'
-          }
-          New-Item -ItemType Directory -Force -Path out | Out-Null
-          Copy-Item -LiteralPath $exe -Destination 'out\Plain Craft Launcher 2.exe' -Force
-          Write-Host "产物来源：$exe"
+          $out = Join-Path $env:GITHUB_WORKSPACE 'out'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          $src = '${{ steps.official.outputs.source }}'
+          $dst = Join-Path $out 'Plain Craft Launcher 2.exe'
+          dotnet run --project .ci/tools/PatchPcl/PatchPcl.csproj -c Release -- $src $dst
+          if ($LASTEXITCODE -ne 0) { throw "补丁器失败，退出码 $LASTEXITCODE" }
+
+      - name: Verify patched file
+        shell: pwsh
+        run: |
+          $file = Join-Path $env:GITHUB_WORKSPACE 'out\Plain Craft Launcher 2.exe'
+          if (-not (Test-Path -LiteralPath $file)) { throw '没有产出文件' }
+          $info = (Get-Item -LiteralPath $file).VersionInfo
+          Write-Host ("产物: " + (Get-Item -LiteralPath $file).Length + " bytes / 版本 " + $info.FileVersion)
+          if ($info.FileVersion -ne '${{ steps.official.outputs.version }}') { throw '版本信息与官方不一致' }
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
-          name: PCL-${{ steps.rev.outputs.short }}-download-unlocked
+          name: PCL-${{ steps.official.outputs.version }}-official-patched
           path: out/Plain Craft Launcher 2.exe
           if-no-files-found: error
