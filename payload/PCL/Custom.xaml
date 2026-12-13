@@ -1,0 +1,13 @@
+<local:MyCard Title="防骗提醒" Margin="0,0,0,15" CanSwap="False">
+    <StackPanel Margin="25,40,23,11">
+        <TextBlock TextWrapping="Wrap" LineHeight="17" FontWeight="Bold"
+                   Text="本工具完全免费。任何人以购买、付费或赞助为名向你收费，都是骗子，请勿上当受骗。" />
+    </StackPanel>
+</local:MyCard>
+
+<local:MyCard Title="使用说明" Margin="0,0,0,15" CanSwap="True">
+    <StackPanel Margin="25,40,23,11">
+        <TextBlock TextWrapping="Wrap" LineHeight="17"
+                   Text="这是一个已经解除下载限制的 PCL 启动器，下载游戏、导入整合包都能正常用。详细说明见压缩包里的 使用与声明.txt。" />
+    </StackPanel>
+</local:MyCard>
