@@ -228,7 +228,7 @@ internal static class Program
         var newBytes = Encoding.UTF8.GetBytes(newLabel);
         if (oldBytes.Length != newBytes.Length) return false;
 
-        int index = -1;
+        int replaced = 0;
         for (int i = 1; i <= data.Length - oldBytes.Length; i++)
         {
             if (data[i - 1] != oldBytes.Length) continue;
@@ -237,14 +237,14 @@ internal static class Program
             {
                 if (data[i + j] != oldBytes[j]) { match = false; break; }
             }
-            if (match) { index = i; break; }
+            if (!match) continue;
+            Array.Copy(newBytes, 0, data, i, newBytes.Length);
+            replaced++;
         }
-        if (index < 0) return false;
-
-        Array.Copy(newBytes, 0, data, index, newBytes.Length);
+        if (replaced == 0) return false;
         module.Resources.Remove(res);
         module.Resources.Add(new EmbeddedResource(res.Name, data, res.Attributes));
-        Console.WriteLine("patched: preset label " + oldLabel + " -> " + newLabel);
+        Console.WriteLine("patched: preset label " + oldLabel + " -> " + newLabel + " (" + replaced + ")");
         return true;
     }
 
