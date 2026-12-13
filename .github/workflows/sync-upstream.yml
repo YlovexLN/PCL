@@ -10,7 +10,7 @@ on:
     paths:
       - '.github/workflows/sync-upstream.yml'
   schedule:
-    - cron: '23 */2 * * *'
+    - cron: '17 3 * * *'
   workflow_dispatch:
 
 permissions:
