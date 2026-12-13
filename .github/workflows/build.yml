@@ -4,7 +4,7 @@ name: Build PCL (official + IL patch)
 # 构建时取 main 上的官方 exe（最新正式版.zip），用 dnlib 按方法名改写 IL：
 #   ModSecret.get_HasDeveloperKey -> ldc.i4.1; ret   （解除下载/整合包门禁）
 #   ModMain.Telemetry             -> ret            （关闭匿名上报）
-# 产物以 artifact 交付，不发布 Release。
+# 产物：PCL-<版本>-official-patched.7z（内含 exe + 使用与声明.md），以 artifact 交付，不发布 Release。
 
 on:
   workflow_dispatch:
@@ -13,6 +13,7 @@ on:
     paths:
       - '.github/workflows/build.yml'
       - 'tools/PatchPcl/**'
+      - '使用与声明.md'
 
 permissions:
   contents: read
@@ -68,9 +69,42 @@ jobs:
           Write-Host ("产物: " + (Get-Item -LiteralPath $file).Length + " bytes / 版本 " + $info.FileVersion)
           if ($info.FileVersion -ne '${{ steps.official.outputs.version }}') { throw '版本信息与官方不一致' }
 
+      - name: Package 7z with docs
+        id: package
+        shell: pwsh
+        run: |
+          $stage = Join-Path $env:GITHUB_WORKSPACE 'pkg'
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'out\Plain Craft Launcher 2.exe') -Destination $stage
+          $doc = Join-Path $env:GITHUB_WORKSPACE '.ci\使用与声明.md'
+          if (-not (Test-Path -LiteralPath $doc)) { throw '缺少 使用与声明.md' }
+          Copy-Item -LiteralPath $doc -Destination $stage
+          $sevenZip = (Get-Command 7z -ErrorAction SilentlyContinue).Source
+          if (-not $sevenZip) {
+            foreach ($p in @('C:\Program Files\7-Zip\7z.exe', 'C:\Program Files (x86)\7-Zip\7z.exe')) {
+              if (Test-Path -LiteralPath $p) { $sevenZip = $p; break }
+            }
+          }
+          if (-not $sevenZip) { throw '找不到 7z，无法打包' }
+          $name = 'PCL-${{ steps.official.outputs.version }}-official-patched.7z'
+          $archive = Join-Path $env:GITHUB_WORKSPACE $name
+          if (Test-Path -LiteralPath $archive) { Remove-Item -LiteralPath $archive -Force }
+          Push-Location $stage
+          try {
+            & $sevenZip a -t7z -mx=9 $archive '.\*'
+            if ($LASTEXITCODE -ne 0) { throw "7z 打包失败，退出码 $LASTEXITCODE" }
+          } finally { Pop-Location }
+          if (-not (Test-Path -LiteralPath $archive)) { throw '没有生成 7z' }
+          $entries = @(& $sevenZip l -ba $archive)
+          if (-not ($entries -match 'Plain Craft Launcher 2\.exe')) { throw '7z 里没有 exe' }
+          if ($entries.Count -lt 2) { throw "7z 内文件数异常：$($entries.Count)" }
+          Write-Host ("打包: " + $name + " / " + (Get-Item -LiteralPath $archive).Length + " bytes")
+          "archive=$archive" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "name=$name" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
           name: PCL-${{ steps.official.outputs.version }}-official-patched
-          path: out/Plain Craft Launcher 2.exe
+          path: PCL-${{ steps.official.outputs.version }}-official-patched.7z
           if-no-files-found: error
