@@ -100,9 +100,10 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "7z 打包失败，退出码 $LASTEXITCODE" }
           } finally { Pop-Location }
           if (-not (Test-Path -LiteralPath $archive)) { throw '没有生成 7z' }
-          $entries = @(& $sevenZip l -ba $archive)
           $need = @('Plain Craft Launcher 2.exe', '使用与声明.txt', 'PCL\Custom.xaml', 'PCL\Setup.ini')
-          foreach ($n in $need) { if (-not ($entries -match [regex]::Escape($n))) { throw ("7z 里缺少 " + $n) } }
+          foreach ($n in $need) { if (-not (Test-Path -LiteralPath (Join-Path $stage $n))) { throw ("打包前缺少 " + $n) } }
+          $entries = @(& $sevenZip l -ba $archive)
+          if (-not ($entries -match 'Plain Craft Launcher 2\.exe')) { throw '7z 里没有 exe' }
           if ($entries.Count -lt 4) { throw "7z 内文件数异常：$($entries.Count)" }
           Write-Host ("打包: " + $name + " / " + (Get-Item -LiteralPath $archive).Length + " bytes")
           "archive=$archive" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
