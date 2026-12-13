@@ -1,0 +1,92 @@
+name: Sync upstream
+
+# main 只做上游镜像：定时检查 Meloong-Git/PCL 的最新 release tag，
+# 有新版本就硬对齐（reset --hard），再把本仓库自己的同步工作流写回 main。
+# 源码确实变化时，触发 ci 分支上的构建。
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/sync-upstream.yml'
+  schedule:
+    - cron: '23 */2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.sync.outputs.changed }}
+      tag: ${{ steps.latest.outputs.tag }}
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v6
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Resolve latest upstream release
+        id: latest
+        run: |
+          set -euo pipefail
+          TAG=$(curl -fsSL -H 'Accept: application/vnd.github+json' \
+            https://api.github.com/repos/Meloong-Git/PCL/releases/latest | jq -r '.tag_name')
+          if [ -z "$TAG" ] || [ "$TAG" = "null" ]; then
+            echo '::error::无法获取上游最新发版 tag'
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "上游最新版本：$TAG"
+
+      - name: Sync main to upstream tag
+        id: sync
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.latest.outputs.tag }}"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+          # 硬对齐会连 .github 一起覆盖，先把本工作流自身备份出来
+          KEEP="$RUNNER_TEMP/sync-upstream.yml"
+          cp .github/workflows/sync-upstream.yml "$KEEP"
+
+          git remote add upstream https://github.com/Meloong-Git/PCL.git 2>/dev/null || true
+          git fetch --force --tags upstream
+
+          if ! git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            echo "::error::没有取到上游 tag $TAG"
+            exit 1
+          fi
+
+          BEFORE=$(git rev-parse HEAD)
+          if git diff --quiet "$BEFORE" "refs/tags/$TAG" -- . ':(exclude).github/workflows'; then
+            echo "源码已与 $TAG 一致，跳过同步"
+            echo 'changed=false' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          git reset --hard "refs/tags/$TAG"
+          # 只保留本仓库自己的同步工作流；上游自带的 build 工作流一律丢弃
+          rm -rf .github/workflows
+          mkdir -p .github/workflows
+          cp "$KEEP" .github/workflows/sync-upstream.yml
+          git add -A .github/workflows
+          git commit -m "chore: sync upstream $TAG"
+          git push --force origin HEAD:main
+          echo 'changed=true' >> "$GITHUB_OUTPUT"
+          echo "已对齐到 $TAG"
+
+      - name: Trigger build on ci
+        if: steps.sync.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run build.yml --ref ci --repo "${{ github.repository }}"
