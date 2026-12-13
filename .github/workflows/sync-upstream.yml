@@ -36,9 +36,14 @@ jobs:
 
       - name: Resolve latest upstream release
         id: latest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          TAG=$(curl -fsSL -H 'Accept: application/vnd.github+json' \
+          # 必须带 token：runner 是共享 IP，匿名调用 60 次/小时很容易 403
+          TAG=$(curl -fsSL --retry 3 --retry-delay 5 \
+            -H 'Accept: application/vnd.github+json' \
+            -H "Authorization: Bearer $GH_TOKEN" \
             https://api.github.com/repos/Meloong-Git/PCL/releases/latest | jq -r '.tag_name')
           if [ -z "$TAG" ] || [ "$TAG" = "null" ]; then
             echo '::error::无法获取上游最新发版 tag'
